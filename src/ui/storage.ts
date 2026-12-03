@@ -1,3 +1,4 @@
+import { CRAWL_VERSION, refresh, type CrawlState } from '../crawl/sim';
 import { SAVE_VERSION, type GameState } from '../engine';
 
 const SAVE_KEY = 'deckfall.save.v1';
@@ -5,6 +6,9 @@ const RECORDS_KEY = 'deckfall.records.v1';
 const TIPS_KEY = 'deckfall.tips.v1';
 const SPEED_KEY = 'deckfall.speed.v1';
 const SOUND_KEY = 'deckfall.sound.v1';
+const ARRIVAL_KEY = 'deckfall.arrival.v1';
+const CRAWL_KEY = 'deckfall.crawl.v1';
+const CLASSIC_KEY = 'deckfall.classic.v1';
 
 export interface Records {
   bestDeck: number;
@@ -34,9 +38,35 @@ function write(key: string, value: unknown): void {
   }
 }
 
+/**
+ * A run of the older, door-by-door game. Only picked up again if that is the game the player
+ * last chose to play: saves from before the walking game existed are left where they are.
+ */
 export function loadGame(): GameState | null {
+  if (read<boolean>(CLASSIC_KEY) !== true) return null;
   const saved = read<GameState>(SAVE_KEY);
   return saved && saved.version === SAVE_VERSION ? saved : null;
+}
+
+export function saveClassic(on: boolean): void {
+  write(CLASSIC_KEY, on ? true : null);
+}
+
+/** A run of the walking game. */
+export function loadCrawl(): CrawlState | null {
+  const saved = read<CrawlState>(CRAWL_KEY);
+  if (!saved || saved.version !== CRAWL_VERSION || !Array.isArray(saved.tiles)) return null;
+  try {
+    saved.floaters = [];
+    refresh(saved);
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+export function saveCrawl(state: CrawlState | null): void {
+  write(CRAWL_KEY, state);
 }
 
 export function saveGame(game: GameState | null): void {
@@ -76,6 +106,16 @@ export function loadSound(): boolean {
 
 export function saveSound(on: boolean): void {
   write(SOUND_KEY, on);
+}
+
+/** The last region arrival page shown, as "seed|region". */
+export function loadArrival(): string {
+  const value = read<unknown>(ARRIVAL_KEY);
+  return typeof value === 'string' ? value : '';
+}
+
+export function saveArrival(key: string): void {
+  write(ARRIVAL_KEY, key || null);
 }
 
 export function randomSeed(): string {

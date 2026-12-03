@@ -1,20 +1,28 @@
 import {
+  ATTR_LABEL,
   BAG_SIZE,
   BOONS,
   CRAFT,
   DOOR_TEXT,
+  EVENTS,
   HIDDEN_DOOR,
   RARITIES,
   SANCTUM_REST_HEAL,
   SHRINE_REST_HEAL,
   SLOTS,
+  attributes,
+  canChoose,
+  checkDc,
+  eventGold,
   itemScore,
   nextRarity,
   playerStats,
   sacrificeCost,
   temperCost,
   type Action,
+  type EventOption,
   type GameState,
+  type Tell,
 } from '../engine';
 import { Icon, ItemCard, Meter } from './parts';
 
@@ -22,6 +30,8 @@ interface StageProps {
   game: GameState;
   dispatch: (action: Action) => void;
   speed: 1 | 2;
+  /** Controls a new player has not needed yet are kept back until they do. */
+  learned: { abilities: boolean; pace: boolean };
   newBest: boolean;
   onToggleSpeed: () => void;
   onResolve: () => void;
@@ -29,8 +39,23 @@ interface StageProps {
   onRetry: () => void;
 }
 
+/** What the player is told while an enemy winds up, and which ability answers it. */
+const TELL_TEXT: Record<Tell, { icon: string; text: string }> = {
+  heavy: { icon: 'hazard-sign', text: 'A crushing blow is coming. Guard!' },
+  spell: { icon: 'magic-swirl', text: 'It is casting. Bash to break the spell!' },
+};
+
+const signed = (value: number) => (value < 0 ? `−${-value}` : `+${value}`);
+
+/** What an encounter option will cost, in the player's terms. */
+function needText(option: EventOption, floor: number): string | null {
+  if (option.needs === 'gold' || option.needs === 'temper') return `${eventGold(floor)} gold`;
+  if (option.needs === 'potion') return '1 potion';
+  return null;
+}
+
 /** The decision panel: whatever the current moment needs from the player. */
-export function Stage({ game, dispatch, speed, newBest, onToggleSpeed, onResolve, onNewRun, onRetry }: StageProps) {
+export function Stage({ game, dispatch, speed, learned, newBest, onToggleSpeed, onResolve, onNewRun, onRetry }: StageProps) {
   const { phase, player } = game;
   const stats = playerStats(player);
   const bagFull = player.bag.length >= BAG_SIZE;
@@ -40,7 +65,7 @@ export function Stage({ game, dispatch, speed, newBest, onToggleSpeed, onResolve
       return (
         <>
           <h2>{phase.doors.length === 1 ? 'One way forward' : 'Choose a door'}</h2>
-          <div className="choices">
+          <div className="choices" data-coach-id="doors">
             {phase.doors.map((door, index) => {
               const text = door.hidden ? HIDDEN_DOOR : DOOR_TEXT[door.kind];
               return (
@@ -72,18 +97,132 @@ export function Stage({ game, dispatch, speed, newBest, onToggleSpeed, onResolve
           <Meter label={`Level ${enemy.level}`} value={enemy.hp} max={enemy.maxHp} tone="foe" />
           <div className="turns">
             <Meter label="You strike" value={phase.gauge} max={100} tone="turn" showNumbers={false} />
-            <Meter label="It strikes" value={enemy.gauge} max={100} tone="turn" showNumbers={false} />
+            <Meter label={enemy.gauge < 0 ? 'Staggered' : 'It strikes'} value={enemy.gauge} max={100} tone="turn" showNumbers={false} />
           </div>
-          <div className="actions actions-3">
-            <button className="btn" disabled={enemy.kind === 'boss'} onClick={() => dispatch({ type: 'flee' })}>
+          {/* Always present, so the buttons below do not jump when a warning appears. */}
+          <p className={`tell ${enemy.tell ? `tell-${enemy.tell}` : 'tell-none'}`} role="status">
+            {enemy.tell ? (
+              <>
+                <Icon name={TELL_TEXT[enemy.tell].icon} /> {TELL_TEXT[enemy.tell].text}
+              </>
+            ) : phase.guard ? (
+              'Your guard is up.'
+            ) : enemy.tells.length === 0 ? (
+              'It only knows how to bite.'
+            ) : (
+              'Watch for it to wind up.'
+            )}
+          </p>
+          {(learned.abilities || enemy.tells.length > 0) && (
+          <div className="actions actions-2">
+            <button
+              data-coach-id="guard"
+              className={`btn btn-ability ${enemy.tell === 'heavy' && !phase.guard && phase.cd.guard === 0 ? 'btn-answer' : ''} ${phase.guard ? 'btn-held' : ''}`}
+              disabled={phase.guard || phase.cd.guard > 0}
+              onClick={() => dispatch({ type: 'guard' })}
+              aria-label={
+                phase.guard
+                  ? 'Guard is up'
+                  : phase.cd.guard > 0
+                    ? `Guard. Ready in ${phase.cd.guard} blows.`
+                    : 'Guard: blunt the next blow. Made for heavy blows.'
+              }
+            >
+              <Icon name="shield" />
+              <span className="ability-name">Guard</span>
+              <span className="ability-state">{phase.guard ? 'raised' : phase.cd.guard > 0 ? `${phase.cd.guard} blows` : 'ready'}</span>
+            </button>
+            <button
+              data-coach-id="bash"
+              className={`btn btn-ability ${enemy.tell === 'spell' && phase.cd.bash === 0 ? 'btn-answer' : ''}`}
+              disabled={phase.cd.bash > 0}
+              onClick={() => dispatch({ type: 'bash' })}
+              aria-label={phase.cd.bash > 0 ? `Bash. Ready in ${phase.cd.bash} blows.` : 'Bash: a quick shove that breaks a spell.'}
+            >
+              <Icon name="shield-bash" />
+              <span className="ability-name">Bash</span>
+              <span className="ability-state">{phase.cd.bash > 0 ? `${phase.cd.bash} blows` : 'ready'}</span>
+            </button>
+          </div>
+          )}
+          <div className={`actions ${learned.pace ? 'actions-3' : ''}`}>
+            <button className="btn btn-quiet" disabled={enemy.kind === 'boss'} onClick={() => dispatch({ type: 'flee' })}>
               {enemy.kind === 'boss' ? 'No escape' : 'Flee'}
             </button>
-            <button className="btn btn-quiet" onClick={onToggleSpeed} aria-label={`Combat speed ${speed} times. Tap to change.`}>
-              Speed {speed}×
-            </button>
-            <button className="btn btn-quiet" onClick={onResolve}>
-              Skip to end
-            </button>
+            {learned.pace && (
+              <>
+                <button className="btn btn-quiet" onClick={onToggleSpeed} aria-label={`Combat speed ${speed} times. Tap to change.`}>
+                  Speed {speed}×
+                </button>
+                <button className="btn btn-quiet" onClick={onResolve}>
+                  Skip to end
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      );
+    }
+
+    case 'event': {
+      const event = EVENTS.find((e) => e.id === phase.id);
+      if (!event) return null;
+      const { outcome } = phase;
+      if (outcome) {
+        const { roll } = outcome;
+        return (
+          <>
+            <h2>{event.title}</h2>
+            {roll && (
+              <div className={`roll ${roll.success ? 'roll-won' : 'roll-lost'}`}>
+                <span className="die num" key={roll.die}>
+                  {roll.die}
+                </span>
+                <p>
+                  <strong>{roll.success ? 'Success' : 'Failure'}</strong>
+                  <span className="num">
+                    {roll.die} {signed(roll.bonus)} {ATTR_LABEL[roll.attr]} = {roll.die + roll.bonus}, against {roll.dc}
+                  </span>
+                </p>
+              </div>
+            )}
+            <p className={`outcome ${outcome.good ? 'outcome-good' : 'outcome-bad'}`}>{outcome.text}</p>
+            <div className="actions">
+              <button className="btn btn-primary" onClick={() => dispatch({ type: 'continue' })}>
+                {outcome.items?.length ? 'See what you found' : 'Move on'}
+              </button>
+            </div>
+          </>
+        );
+      }
+      const attrs = attributes(player);
+      const dc = checkDc(game.floor);
+      return (
+        <>
+          <h2>{event.title}</h2>
+          <div className="choices">
+            {event.options.map((option, index) => {
+              const need = needText(option, game.floor);
+              const leave = index === event.options.length - 1;
+              return (
+                <button
+                  key={index}
+                  className={`choice ${leave ? 'choice-leave' : option.check ? 'door-event' : 'door-shrine'}`}
+                  disabled={!canChoose(game, option)}
+                  onClick={() => dispatch({ type: 'eventChoice', index })}
+                >
+                  <Icon name={leave ? 'stairs' : option.check ? 'dice-twenty-faces-twenty' : 'holy-symbol'} size="lg" />
+                  <span className="choice-title">{option.label}</span>
+                  <span className="choice-hint">{option.hint}</span>
+                  {option.check && (
+                    <span className="choice-check num">
+                      {ATTR_LABEL[option.check]} {signed(attrs[option.check])} · roll {Math.max(2, dc - attrs[option.check])} or more on a d20
+                    </span>
+                  )}
+                  {need && <span className="choice-check num">Costs {need}</span>}
+                </button>
+              );
+            })}
           </div>
         </>
       );
@@ -93,7 +232,7 @@ export function Stage({ game, dispatch, speed, newBest, onToggleSpeed, onResolve
       return (
         <>
           <h2>Loot</h2>
-          <div className="stack">
+          <div className="stack" data-coach-id="loot">
             {phase.items.map((item, index) => {
               const worn = player.equipment[item.slot];
               const better = itemScore(item) > itemScore(worn);
@@ -298,6 +437,7 @@ export function Stage({ game, dispatch, speed, newBest, onToggleSpeed, onResolve
     case 'dead':
       return (
         <>
+          <div className="dead-art" style={{ backgroundImage: 'url("./art/death.jpg")' }} aria-hidden="true" />
           <h2>Your tale ends here</h2>
           <p className="note">
             Slain by {phase.killedBy} on depth {game.floor}.

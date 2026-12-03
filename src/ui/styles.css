@@ -194,8 +194,7 @@ dl {
 
 /* ---------- The scene: a room drawn from tiles, by torchlight ---------- */
 
-.scene,
-.title-art {
+.scene {
   --tile: clamp(40px, 12.5vw, 60px);
   position: relative;
   overflow: hidden;
@@ -229,7 +228,8 @@ dl {
   box-shadow: 0 8px 12px rgb(0 0 0 / 0.75);
 }
 
-.scene-doors {
+/* Not "scene-doors": that is what the scene itself is called while the player is choosing a door. */
+.door-row {
   position: absolute;
   inset: 0 0 auto;
   height: var(--tile);
@@ -237,7 +237,7 @@ dl {
   justify-content: space-evenly;
 }
 
-.scene-doors img {
+.door-row img {
   width: var(--tile);
   height: var(--tile);
 }
@@ -306,6 +306,61 @@ dl {
   opacity: 0.9;
 }
 
+/* Winding up: the enemy swells and glows, red for a blow and violet for a spell, under a warning mark. */
+.foe-tell img {
+  animation: windup 0.55s ease-in-out infinite alternate;
+}
+
+.foe-tell-heavy img {
+  filter: drop-shadow(0 0 7px rgb(255 70 40 / 0.95)) drop-shadow(0 3px 2px rgb(0 0 0 / 0.8));
+}
+
+.foe-tell-spell img {
+  filter: drop-shadow(0 0 8px rgb(185 120 255 / 0.95)) drop-shadow(0 3px 2px rgb(0 0 0 / 0.8));
+}
+
+.tell-mark {
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  transform: translateX(-50%);
+  font-family: var(--display);
+  font-size: calc(var(--tile) * 0.7);
+  font-weight: 700;
+  line-height: 1;
+  color: #ff5a3c;
+  text-shadow: 0 0 8px #000, 0 2px 0 #000;
+  animation: mark 0.55s ease-in-out infinite alternate;
+}
+
+.foe-tell-spell .tell-mark {
+  color: #c79bff;
+}
+
+.foe-staggered img {
+  transform: rotate(14deg) translateY(6%);
+  filter: grayscale(0.6) brightness(0.75);
+}
+
+/* Guard up: a pale arc of steel in front of the hero. */
+.hero-guarding::after {
+  content: '';
+  position: absolute;
+  inset: 4% -14% 4% 46%;
+  border-right: 4px solid rgb(225 235 255 / 0.9);
+  border-radius: 0 60% 60% 0;
+  filter: drop-shadow(0 0 6px rgb(140 180 255 / 0.9));
+  animation: guard 0.9s ease-in-out infinite alternate;
+}
+
+/* Whatever an encounter is about stands a little larger than a shrine does. */
+.prop-event {
+  top: calc(var(--tile) * 0.75);
+  width: calc(var(--tile) * 1.7);
+  height: calc(var(--tile) * 1.7);
+  margin-left: calc(var(--tile) * -0.85);
+}
+
 /* Loot on the floor, with a pillar of light in its tier colour. */
 .drop {
   left: 50%;
@@ -362,6 +417,7 @@ dl {
 .scene-combat .scene-dark,
 .scene-loot .scene-dark,
 .scene-shrine .scene-dark,
+.scene-event .scene-dark,
 .scene-merchant .scene-dark {
   background: radial-gradient(ellipse at 50% 62%, transparent 0 26%, rgb(0 0 0 / 0.5) 56%, rgb(0 0 0 / 0.92) 90%);
 }
@@ -384,18 +440,6 @@ dl {
   inset: 0;
   pointer-events: none;
   background: linear-gradient(to top, rgb(200 40 10 / 0.28), transparent 60%);
-}
-
-.scene-label {
-  position: absolute;
-  top: 0.35rem;
-  left: 0.5rem;
-  font-family: var(--display);
-  font-size: 0.6rem;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: rgb(240 213 144 / 0.8);
-  text-shadow: 0 1px 2px #000, 0 0 6px #000;
 }
 
 .scene-slain {
@@ -463,7 +507,8 @@ dl {
 /* ---------- Log ---------- */
 
 .log {
-  flex: 0 0 auto;
+  /* When space is short the log gives up its older lines before the panel below has to scroll. */
+  flex: 0 100 auto;
   max-height: 5.6rem;
   min-height: 1.3rem;
   overflow: hidden;
@@ -523,8 +568,10 @@ dl {
   border-color: #4a6fd0;
 }
 
-/* The sanctum's anvil can be long, so the way out stays in reach at the bottom of the panel. */
-.stage-sanctum > .actions:last-child {
+/* The anvil, a peddler's stock or a pile of loot can be long, so the way out stays in reach at the bottom of the panel. */
+.stage-sanctum > .actions:last-child,
+.stage-merchant > .actions:last-child,
+.stage-loot > .actions:last-child {
   position: sticky;
   bottom: -0.75rem;
   margin: 0 -0.75rem -0.75rem;
@@ -657,6 +704,43 @@ h3 {
   gap: 0.75rem;
 }
 
+/* The warning line in a fight. Its height never changes, so the buttons under it stay put. */
+.tell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 1.9rem;
+  padding: 0.15rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font-family: var(--display);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-align: center;
+}
+
+.tell-none {
+  font-weight: 400;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.tell-heavy {
+  color: #ffd9cf;
+  background: rgb(143 20 20 / 0.55);
+  border-color: var(--blood-bright);
+  animation: alarm 0.55s ease-in-out infinite alternate;
+}
+
+.tell-spell {
+  color: #eadcff;
+  background: rgb(84 44 140 / 0.55);
+  border-color: #b78cff;
+  animation: alarm 0.55s ease-in-out infinite alternate;
+}
+
 /* ---------- Buttons ---------- */
 
 button {
@@ -726,6 +810,55 @@ a:focus-visible {
   text-transform: uppercase;
 }
 
+.btn-ability {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 0.55rem;
+  align-items: center;
+  min-height: 3.3rem;
+  text-align: left;
+}
+
+.btn-ability .icon {
+  grid-row: 1 / 3;
+  width: 1.9rem;
+  height: 1.9rem;
+}
+
+.ability-name {
+  align-self: end;
+  font-size: 0.95rem;
+  line-height: 1.1;
+}
+
+.ability-state {
+  align-self: start;
+  font-family: var(--body);
+  font-size: 0.85rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+
+/* The right answer to what the enemy is doing, right now. */
+.btn-answer {
+  border-color: var(--gold-bright);
+  color: #fff3cf;
+  background: linear-gradient(#8f1414, #4d0808);
+  animation: answer 0.55s ease-in-out infinite alternate;
+}
+
+.btn-answer .ability-state {
+  color: #ffe9b8;
+}
+
+.btn-held:disabled {
+  opacity: 1;
+  border-color: #9fc0ff;
+  color: #dbe7ff;
+}
+
 .actions {
   display: grid;
   gap: 0.45rem;
@@ -786,6 +919,82 @@ a:focus-visible {
   color: var(--muted);
   font-size: 0.95rem;
   line-height: 1.2;
+}
+
+.choice-check {
+  margin-top: 0.15rem;
+  font-size: 0.7rem;
+  letter-spacing: 0.04em;
+  color: var(--gold);
+}
+
+.door-event {
+  border-left-color: #8d6bd6;
+}
+.door-event > .icon {
+  color: #b79cf2;
+}
+
+.choice-leave {
+  min-height: 3rem;
+  border-left-color: var(--line-strong);
+}
+.choice-leave .choice-title {
+  font-weight: 400;
+  color: var(--ink);
+}
+
+/* How an encounter turned out: the die, the sum, and what it cost or gave. */
+.roll {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.roll p {
+  display: flex;
+  flex-direction: column;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.roll strong {
+  font-family: var(--display);
+  font-size: 1.05rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.die {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 3.4rem;
+  height: 3.4rem;
+  font-size: 1.6rem;
+  font-weight: 700;
+  color: #150f0a;
+  background: linear-gradient(135deg, #f3e3b4, #b88f42);
+  clip-path: polygon(50% 0, 96% 25%, 96% 75%, 50% 100%, 4% 75%, 4% 25%);
+  animation: tumble 520ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.roll-won strong {
+  color: var(--good);
+}
+.roll-lost strong {
+  color: var(--bad);
+}
+.roll-lost .die {
+  background: linear-gradient(135deg, #d9a39a, #8f3a30);
+}
+
+.outcome {
+  font-size: 1.02rem;
+  line-height: 1.35;
+}
+.outcome-bad {
+  color: #f0c4bb;
 }
 
 .door-fight {
@@ -1178,6 +1387,11 @@ a:focus-visible {
   color: var(--muted);
 }
 
+.sheet-attrs small {
+  font-size: 0.72rem;
+  line-height: 1.15;
+}
+
 .sheet-stats b {
   font-family: var(--display);
   font-size: 1rem;
@@ -1226,26 +1440,52 @@ a:focus-visible {
 /* ---------- Title screen ---------- */
 
 .title {
-  justify-content: center;
+  justify-content: flex-start;
   gap: 0.9rem;
   overflow-y: auto;
   padding-inline: calc(1.1rem + var(--safe-left)) calc(1.1rem + var(--safe-right));
 }
 
+/* An engraving of the nave, bled to the edges of the screen and fading into the dark below it. */
 .title-art {
   --tile: clamp(46px, 15vw, 72px);
-  flex: none;
-  height: calc(var(--tile) * 3.6);
+  position: relative;
+  flex: 1 1 12rem;
+  min-height: 11rem;
+  max-height: 50dvh;
+  margin: calc(-0.55rem - var(--safe-top)) calc(-1.1rem - var(--safe-right)) -2.2rem calc(-1.1rem - var(--safe-left));
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(#000 62%, transparent);
+  mask-image: linear-gradient(#000 62%, transparent);
 }
 
-.title-art .hero {
+.title-engraving {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: 50% 12%;
+  filter: sepia(0.6) saturate(1.3) brightness(0.62) contrast(1.15);
+  animation: drift 24s ease-in-out infinite alternate;
+}
+
+/* The only light in the building. */
+.title-torch {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 78%, rgb(255 176 84 / 0.38), transparent 34%),
+    radial-gradient(ellipse at 50% 30%, transparent 30%, rgb(8 5 4 / 0.72) 92%);
+  animation: torch 3.1s ease-in-out infinite;
+}
+
+.title-hero {
+  position: absolute;
   left: 50%;
-  bottom: 8%;
-  margin-left: calc(var(--tile) * -0.95);
-}
-
-.title-art .scene-dark {
-  background: radial-gradient(ellipse at 50% 55%, transparent 0 22%, rgb(0 0 0 / 0.6) 55%, rgb(0 0 0 / 0.95) 90%);
+  bottom: 13%;
+  width: calc(var(--tile) * 1.5);
+  height: calc(var(--tile) * 1.5);
+  margin-left: calc(var(--tile) * -0.75);
+  filter: drop-shadow(0 4px 3px rgb(0 0 0 / 0.9)) drop-shadow(0 0 14px rgb(255 160 60 / 0.35));
 }
 
 .hero-text {
@@ -1418,6 +1658,64 @@ body::after {
 
 /* ---------- Motion ---------- */
 
+@keyframes windup {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.12) translateY(-4%);
+  }
+}
+
+@keyframes mark {
+  from {
+    transform: translateX(-50%) scale(0.9);
+    opacity: 0.75;
+  }
+  to {
+    transform: translateX(-50%) scale(1.15);
+    opacity: 1;
+  }
+}
+
+@keyframes alarm {
+  from {
+    filter: brightness(0.85);
+  }
+  to {
+    filter: brightness(1.25);
+  }
+}
+
+@keyframes answer {
+  from {
+    box-shadow: 0 0 0 0 rgb(240 213 144 / 0), inset 0 0 0 1px #000;
+  }
+  to {
+    box-shadow: 0 0 12px 2px rgb(240 213 144 / 0.7), inset 0 0 0 1px #000;
+  }
+}
+
+@keyframes guard {
+  from {
+    opacity: 0.6;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tumble {
+  from {
+    transform: rotate(-200deg) scale(0.4);
+    opacity: 0;
+  }
+  to {
+    transform: rotate(0) scale(1);
+    opacity: 1;
+  }
+}
+
 @keyframes rise {
   from {
     opacity: 0;
@@ -1551,16 +1849,494 @@ body::after {
   }
 }
 
-/* Short phones: a tip is only ever shown once; while one is up, the scene gives its space to the choices. */
+/* Short phones: a tip is only ever shown once; while one is up, the room is drawn smaller to leave space for the choices. */
 @media (max-height: 700px) {
   .play:has(.tip) .scene {
-    display: none;
+    --tile: 34px;
   }
-  .play:has(.tip) .log {
-    flex: 1 1 auto;
-    max-height: none;
+  /* There is no room behind the hero for furniture at that size. */
+  .play:has(.tip) .decor-left,
+  .play:has(.tip) .decor-right {
+    display: none;
   }
   .choice {
     min-height: 3.4rem;
   }
+  /* An encounter can have four choices. While its tip is up they are listed without their second line. */
+  .play:has(.tip) .stage-event .choice {
+    min-height: 2.9rem;
+  }
+  .play:has(.tip) .stage-event .choice-hint {
+    display: none;
+  }
+}
+
+/* ---------- Furniture and light at the back of a room ---------- */
+
+.decor {
+  position: absolute;
+  width: var(--tile);
+  height: var(--tile);
+}
+
+.decor-wall {
+  top: 0;
+  left: 50%;
+  margin-left: calc(var(--tile) * -0.5);
+}
+
+/* Standing against the far wall, so drawn a little dimmer than whatever is in the room. */
+.decor-left,
+.decor-right {
+  top: calc(var(--tile) * 0.55);
+  width: calc(var(--tile) * 1.25);
+  height: calc(var(--tile) * 1.25);
+  margin-left: calc(var(--tile) * -0.625);
+  filter: brightness(0.78) drop-shadow(0 3px 2px rgb(0 0 0 / 0.8));
+}
+
+.decor-left {
+  left: 31%;
+}
+
+.decor-right {
+  left: 69%;
+}
+
+.decor-web {
+  top: 0;
+  right: 0;
+  opacity: 0.6;
+}
+
+.decor-web-left {
+  right: auto;
+  left: 0;
+  transform: scaleX(-1);
+}
+
+/* A wall torch: an iron cup, a flame, and the light it throws. Drawn over the dark, because it is what makes the light. */
+.sconce {
+  position: absolute;
+  z-index: 1;
+  top: calc(var(--tile) * 0.42);
+  width: calc(var(--tile) * 0.14);
+  height: calc(var(--tile) * 0.3);
+  margin-left: calc(var(--tile) * -0.07);
+  background: linear-gradient(#4a3a28, #120c08);
+  clip-path: none;
+  border-radius: 1px 1px 45% 45%;
+  pointer-events: none;
+}
+
+.sconce-left {
+  left: 15%;
+}
+
+.sconce-right {
+  left: 85%;
+}
+
+.sconce::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 88%;
+  width: 190%;
+  height: 105%;
+  transform: translateX(-50%);
+  transform-origin: 50% 100%;
+  border-radius: 50% 50% 42% 42%;
+  background: radial-gradient(ellipse at 50% 78%, #fff5c8 0 16%, #ffb648 42%, #e0561a 66%, transparent 74%);
+  animation: flame 0.42s ease-in-out infinite alternate;
+}
+
+.sconce::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -40%;
+  width: calc(var(--tile) * 2.6);
+  height: calc(var(--tile) * 2.6);
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle, rgb(255 168 70 / 0.3), rgb(255 140 50 / 0.1) 38%, transparent 66%);
+  mix-blend-mode: screen;
+  animation: torch 3.1s ease-in-out infinite;
+}
+
+.sconce-right::before {
+  animation-delay: -0.2s;
+}
+
+.sconce-right::after {
+  animation-delay: -1.3s;
+}
+
+.region-hell .sconce::before {
+  background: radial-gradient(ellipse at 50% 78%, #ffd9c8 0 16%, #ff5a36 42%, #a01208 66%, transparent 74%);
+}
+
+@keyframes flame {
+  from {
+    transform: translateX(-50%) scale(1, 1);
+  }
+  to {
+    transform: translateX(-46%) scale(0.86, 1.14);
+  }
+}
+
+@keyframes drift {
+  from {
+    transform: scale(1.02);
+  }
+  to {
+    transform: scale(1.1) translateY(-1.5%);
+  }
+}
+
+/* ---------- Story pages: the prologue, and arriving somewhere new ---------- */
+
+.story {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 1.3rem;
+  padding: calc(1.2rem + var(--safe-top)) calc(1.3rem + var(--safe-right)) calc(1.4rem + var(--safe-bottom))
+    calc(1.3rem + var(--safe-left));
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.story-art {
+  position: absolute;
+  inset: 0 0 34% 0;
+  background-size: cover;
+  background-position: 50% 30%;
+  filter: sepia(0.6) saturate(1.25) brightness(0.68) contrast(1.15);
+  -webkit-mask-image: linear-gradient(#000 45%, transparent 97%);
+  mask-image: linear-gradient(#000 45%, transparent 97%);
+  animation:
+    story-art 1.4s ease-out,
+    drift 22s ease-in-out infinite alternate;
+}
+
+.story-text,
+.story-foot {
+  position: relative;
+  width: 100%;
+  max-width: 26rem;
+}
+
+.story-text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.55rem;
+  text-align: center;
+  text-shadow: 0 1px 0 #000, 0 0 14px #000;
+  animation: story-text 900ms ease-out both;
+}
+
+.story-kicker {
+  font-family: var(--display);
+  font-size: 0.74rem;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--gold);
+}
+
+.story-title {
+  font-family: var(--display);
+  font-size: clamp(1.7rem, 8.5vw, 2.4rem);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.1;
+  text-transform: uppercase;
+  color: var(--gold-bright);
+}
+
+.story-line {
+  max-width: 22rem;
+  font-size: 1.2rem;
+  font-style: italic;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.story-points {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+  width: 100%;
+  margin-top: 0.5rem;
+  padding: 0;
+  list-style: none;
+  counter-reset: point;
+}
+
+.story-points li {
+  counter-increment: point;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.6rem 0.3rem;
+  background: rgb(21 16 12 / 0.85);
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  color: var(--gold-bright);
+  font-family: var(--display);
+  font-size: 0.72rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-shadow: none;
+}
+
+.story-points li span:last-child::before {
+  content: counter(point) '. ';
+  color: var(--muted);
+}
+
+.story-foot {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: stretch;
+}
+
+.story-dots {
+  display: flex;
+  justify-content: center;
+  gap: 0.45rem;
+}
+
+.dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  transform: rotate(45deg);
+  border: 1.5px solid var(--line-strong);
+}
+
+.dot-now {
+  background: var(--gold);
+  border-color: var(--gold);
+}
+
+.story-skip {
+  justify-self: center;
+}
+
+@keyframes story-art {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes story-text {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+/* ---------- Death: the rider, faintly, behind the summary ---------- */
+
+.stage-dead {
+  position: relative;
+  overflow: hidden;
+}
+
+.stage-dead > * {
+  position: relative;
+}
+
+.stage-dead > .dead-art {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: 50% 22%;
+  opacity: 0.5;
+  filter: sepia(0.5) hue-rotate(-28deg) saturate(1.6);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 55%);
+  mask-image: linear-gradient(to right, transparent, #000 55%);
+}
+
+/* ---------- Hints that point at what they are about ---------- */
+
+.where {
+  min-width: 0;
+}
+
+.purse {
+  flex: none;
+  white-space: nowrap;
+}
+
+.where-room {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  align-self: center;
+  font-size: 0.82rem;
+  font-style: italic;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.coach-spot {
+  display: flex;
+  border-radius: 50%;
+}
+
+[data-coach='doors'] [data-coach-id='doors'],
+[data-coach='loot'] [data-coach-id='loot'],
+[data-coach='potion'] [data-coach-id='potion'],
+[data-coach='smite'] [data-coach-id='smite'],
+[data-coach='guard'] [data-coach-id='guard'],
+[data-coach='bash'] [data-coach-id='bash'],
+[data-coach='pack'] [data-coach-id='pack'] {
+  outline: 2px solid var(--gold-bright);
+  outline-offset: 3px;
+  border-radius: 4px;
+  animation: coach 1.1s ease-in-out infinite alternate;
+}
+
+[data-coach='life'] [data-coach-id='life'] {
+  animation: coach-glow 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes coach {
+  from {
+    outline-color: rgb(240 213 144 / 0.25);
+    box-shadow: 0 0 0 0 rgb(240 213 144 / 0);
+  }
+  to {
+    outline-color: rgb(240 213 144 / 1);
+    box-shadow: 0 0 14px 2px rgb(240 213 144 / 0.35);
+  }
+}
+
+@keyframes coach-glow {
+  from {
+    filter: drop-shadow(0 0 0 rgb(240 213 144 / 0));
+  }
+  to {
+    filter: drop-shadow(0 0 9px rgb(240 213 144 / 0.95));
+  }
+}
+
+/* The hint's first words are its whole lesson, so they are set apart from the rest. */
+.tip strong {
+  display: block;
+  margin: 0 0 0.1rem;
+  font-size: 0.74rem;
+  color: var(--gold-bright);
+}
+
+/* On the narrowest phones the bar has no room for it; the pips beside it say the same. */
+@media (max-width: 379px) {
+  .where-room {
+    display: none;
+  }
+}
+
+/* ---------- The walking game: the dungeon fills the screen between the bar and the belt ---------- */
+
+.field {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #000;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px #000;
+}
+
+.field-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  cursor: pointer;
+}
+
+/* While a panel is open the dungeon behind it is still there, but further off. */
+.field-held .field-canvas {
+  filter: brightness(0.45) saturate(0.7);
+  pointer-events: none;
+}
+
+.field-tip {
+  position: absolute;
+  inset: 0.5rem 0.5rem auto;
+  background: rgb(21 16 12 / 0.92);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.7);
+  animation: rise 180ms ease-out;
+}
+
+.field-log {
+  position: absolute;
+  inset: auto 0.6rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  pointer-events: none;
+  font-size: 0.95rem;
+  line-height: 1.25;
+  text-shadow: 0 1px 0 #000, 0 0 6px #000, 0 0 12px #000;
+}
+
+.field-log p:not(:last-child) {
+  opacity: 0.6;
+}
+
+.field-prompts {
+  position: absolute;
+  inset: auto 0.6rem 4.6rem;
+  display: grid;
+  gap: 0.4rem;
+  justify-items: center;
+}
+
+.field-prompts .btn {
+  min-width: 14rem;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.8);
+  animation: rise 200ms ease-out;
+}
+
+.field-panel {
+  position: absolute;
+  inset: auto 0.4rem 0.4rem;
+  max-height: calc(100% - 0.8rem);
+  overflow-y: auto;
+  box-shadow: 0 -6px 24px rgb(0 0 0 / 0.8);
+}
+
+[data-coach='talent'] [data-coach-id='talent'],
+[data-coach='stairs'] [data-coach-id='stairs'] {
+  outline: 2px solid var(--gold-bright);
+  outline-offset: 3px;
+  animation: coach 1.1s ease-in-out infinite alternate;
+}
+
+/* When a button is offered over the dungeon, the log keeps only its newest line, beneath it. */
+.field-prompted .field-log p:not(:last-child) {
+  display: none;
+}
+
+.field-prompted .field-prompts {
+  bottom: 3.7rem;
+}
+
+/* On a laptop the dungeon may use more of the window than the menus do. */
+.app.crawl {
+  max-width: 56rem;
 }

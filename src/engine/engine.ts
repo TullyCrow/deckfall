@@ -1,4 +1,5 @@
 import {
+  ABILITIES,
   AMBUSH,
   ARCHETYPES,
   BAG_SIZE,
@@ -10,6 +11,7 @@ import {
   CRAFT,
   DOOR_WEIGHTS,
   ELITE_PREFIXES,
+  EVENTS,
   HIDDEN_DOOR_CHANCE,
   KIND_SCALE,
   LEVEL_UP_HEAL,
@@ -26,6 +28,8 @@ import {
   SHRINE_SACRIFICE_COST,
   START_POTIONS,
   STAT_CAPS,
+  TELLS,
+  TELL_LINES,
   SHRINE_LINES,
   PEDDLER_LINES,
   WHISPERS,
@@ -37,6 +41,7 @@ import {
   SLOTS,
   STAT_KEYS,
   type Action,
+  type Attr,
   type Cue,
   type Door,
   type Enemy,
@@ -46,9 +51,11 @@ import {
   type LogTone,
   type Phase,
   type Player,
+  type Roll,
   type RoomKind,
   type Stats,
 } from './types';
+import type { EventEffect, EventOption } from './data';
 
 type CombatPhase = Extract<Phase, { type: 'combat' }>;
 
@@ -82,6 +89,43 @@ export function temperCost(item: Item): number {
   return CRAFT.temper * ((item.plus ?? 0) + 1);
 }
 
+/**
+ * The three numbers a check is rolled with. They come from the stats the player is already
+ * building: attack makes Might, life and defence make Grit, speed and critical chance make Guile.
+ */
+export function attributes(player: Player): Record<Attr, number> {
+  const stats = playerStats(player);
+  // Square roots, so a check stays a real roll at any depth however far one stat has been pushed.
+  const root = (value: number) => Math.floor(Math.sqrt(Math.max(0, value)));
+  return {
+    might: root(stats.atk - BASE_STATS.atk),
+    grit: root((stats.maxHp - BASE_STATS.maxHp) / 8 + (stats.def - BASE_STATS.def)),
+    guile: root((stats.spd - BASE_STATS.spd) * 0.6 + (stats.crit - BASE_STATS.crit) * 1.2),
+  };
+}
+
+/** What a check must reach on this depth. */
+export function checkDc(floor: number): number {
+  return 10 + Math.floor(floor / 2);
+}
+
+/** The purse an encounter deals in on this depth: what an offering costs and what a find is measured in. */
+export function eventGold(floor: number): number {
+  return 12 + 6 * floor;
+}
+
+/** Whether the hero has what an encounter option asks for. */
+export function canChoose(state: GameState, option: EventOption): boolean {
+  const { player } = state;
+  if (option.needs === 'gold') return player.gold >= eventGold(state.floor);
+  if (option.needs === 'potion') return player.potions > 0;
+  if (option.needs === 'temper') {
+    const weapon = player.equipment.weapon;
+    return !!weapon && (weapon.plus ?? 0) < CRAFT.temperMax && player.gold >= eventGold(state.floor);
+  }
+  return true;
+}
+
 export function isBossFloor(floor: number): boolean {
   return floor % BOSS_EVERY === 0;
 }
@@ -102,6 +146,7 @@ export function newGame(seed: string, returning = false): GameState {
     floor: 1,
     room: 0,
     heard: [],
+    met: [],
     sanctumPending: false,
     pendingBoons: 0,
     player: {
@@ -195,6 +240,44 @@ function apply(d: GameState, action: Action, rng: Rng): boolean {
       return true;
     }
 
+    case 'guard': {
+      if (phase.type !== 'combat' || phase.guard || phase.cd.guard > 0) return false;
+      phase.guard = true;
+      phase.cd.guard = ABILITIES.guard.cooldown;
+      say(d, 'You raise your guard.', 'info', 'block');
+      return true;
+    }
+
+    case 'bash': {
+      if (phase.type !== 'combat' || phase.cd.bash > 0) return false;
+      const stats = playerStats(player);
+      const enemy = phase.enemy;
+      const breaks = enemy.tell === 'spell';
+      phase.cd.bash = ABILITIES.bash.cooldown;
+      const { damage } = strike(rng, stats.atk * (breaks ? ABILITIES.bash.interrupt : ABILITIES.bash.plain), 0, 100, enemy.def);
+      enemy.hp = Math.max(0, enemy.hp - damage);
+      d.tally.damage += damage;
+      if (breaks) {
+        delete enemy.tell;
+        enemy.gauge = 0;
+        player.wrath = Math.min(WRATH.max, player.wrath + ABILITIES.bash.wrath);
+        say(d, `You slam into the ${bare(enemy)} mid-word for ${damage}. The spell dies in its throat.`, 'hit', 'block');
+      } else {
+        say(d, `You shove the ${bare(enemy)} back for ${damage}.`, 'hit');
+      }
+      if (enemy.hp === 0) win(d, phase, rng);
+      return true;
+    }
+
+    case 'eventChoice': {
+      if (phase.type !== 'event' || phase.outcome) return false;
+      const event = EVENTS.find((e) => e.id === phase.id);
+      const option = event?.options[action.index];
+      if (!option || !canChoose(d, option)) return false;
+      resolveEvent(d, phase, option, action.index === (event?.options.length ?? 0) - 1, rng);
+      return true;
+    }
+
     case 'flee': {
       if (phase.type !== 'combat' || phase.enemy.kind === 'boss') return false;
       const enemy = phase.enemy;
@@ -239,6 +322,14 @@ function apply(d: GameState, action: Action, rng: Rng): boolean {
     }
 
     case 'continue': {
+      if (phase.type === 'event') {
+        // An encounter is left by choosing its last option, or by moving on once it has played out.
+        if (!phase.outcome) return false;
+        const found = phase.outcome.items ?? [];
+        if (found.length > 0) d.phase = { type: 'loot', items: found };
+        else settle(d, rng);
+        return true;
+      }
       if (phase.type !== 'loot' && phase.type !== 'shrine' && phase.type !== 'merchant' && phase.type !== 'sanctum') return false;
       if (phase.type === 'sanctum') say(d, `You open the sanctum door. Depth ${d.floor} is waiting.`, 'info', 'door');
       settle(d, rng);
@@ -488,6 +579,19 @@ function enterRoom(d: GameState, kind: RoomKind, rng: Rng): void {
       d.phase = { type: 'loot', items };
       break;
     }
+    case 'event': {
+      // None repeats until every encounter has been met once this run.
+      let pool = EVENTS.filter((event) => !d.met.includes(event.id));
+      if (pool.length === 0) {
+        d.met = [];
+        pool = [...EVENTS];
+      }
+      const event = rng.pick(pool);
+      d.met.push(event.id);
+      say(d, event.text, 'info', 'door');
+      d.phase = { type: 'event', id: event.id };
+      break;
+    }
     case 'shrine':
       say(d, SHRINE_LINES[(d.floor + d.room) % SHRINE_LINES.length] as string, 'info', 'door');
       d.phase = { type: 'shrine' };
@@ -502,6 +606,91 @@ function enterRoom(d: GameState, kind: RoomKind, rng: Rng): void {
       break;
     }
   }
+}
+
+/** Plays out the option the player chose in an encounter: the check, if there is one, then what follows. */
+function resolveEvent(
+  d: GameState,
+  phase: Extract<Phase, { type: 'event' }>,
+  option: EventOption,
+  leaving: boolean,
+  rng: Rng,
+): void {
+  const player = d.player;
+  let roll: Roll | undefined;
+  if (option.check) {
+    const bonus = attributes(player)[option.check];
+    const die = rng.int(1, 20);
+    const dc = checkDc(d.floor);
+    // As at the table: a 20 always does it, a 1 never does.
+    roll = { attr: option.check, die, bonus, dc, success: die === 20 || (die !== 1 && die + bonus >= dc) };
+  }
+  const effect: EventEffect = roll && !roll.success && option.fail ? option.fail : option.success;
+  const good = !roll || roll.success;
+  if (leaving) {
+    say(d, effect.text, 'info');
+    settle(d, rng);
+    return;
+  }
+  say(d, effect.text, good ? 'good' : 'bad', roll ? 'dice' : undefined);
+
+  const purse = eventGold(d.floor);
+  const gains: string[] = [];
+  if (effect.gold) {
+    const amount = Math.round(purse * effect.gold);
+    if (amount > 0) gainGold(d, amount);
+    else player.gold = Math.max(0, player.gold + amount);
+    gains.push(`${amount > 0 ? '+' : '−'}${Math.abs(amount)} gold`);
+  }
+  if (effect.shards) {
+    const amount = effect.shards + Math.floor(d.floor / 3);
+    player.shards += amount;
+    gains.push(`+${amount} shards`);
+  }
+  if (effect.potions) {
+    player.potions = Math.max(0, player.potions + effect.potions);
+    gains.push(effect.potions > 0 ? `+${effect.potions} potion` : '−1 potion');
+  }
+  if (effect.maxHp) {
+    player.base.maxHp += effect.maxHp;
+    player.hp += effect.maxHp;
+    gains.push(`+${effect.maxHp} life, for good`);
+  }
+  if (effect.life) {
+    const { maxHp } = playerStats(player);
+    const before = player.hp;
+    // Nothing in an encounter kills outright; it leaves that to whatever is behind the next door.
+    player.hp = clamp(player.hp + Math.round(maxHp * effect.life), 1, maxHp);
+    if (player.hp !== before) gains.push(`${player.hp > before ? '+' : '−'}${Math.abs(player.hp - before)} life`);
+  }
+  if (effect.wrath) {
+    player.wrath = WRATH.max;
+    gains.push('wrath is full');
+  }
+  if (effect.temper) {
+    const weapon = player.equipment.weapon;
+    if (weapon) {
+      temper(weapon, CRAFT.temperGain);
+      gains.push(itemName(weapon));
+    }
+  }
+  const items: Item[] = [];
+  if (effect.item) {
+    items.push(makeItem(rng, d.nextId++, d.floor, effect.item.luck, effect.item.slot ? { slot: effect.item.slot } : undefined));
+    announce(d, items);
+  }
+  if (gains.length > 0) say(d, `${gains.join(', ')}.`, good ? 'loot' : 'hurt');
+
+  if (effect.fight) {
+    startCombat(d, makeEnemy(rng, d.floor, effect.fight), 'event');
+    return;
+  }
+  phase.outcome = {
+    text: gains.length > 0 ? `${effect.text} (${gains.join(', ')}.)` : effect.text,
+    good,
+    ...(roll ? { roll } : {}),
+    ...(items.length > 0 ? { items } : {}),
+  };
 }
 
 function descend(d: GameState): void {
@@ -547,13 +736,16 @@ export function makeEnemy(rng: Rng, floor: number, kind: EnemyKind, override?: {
     def: Math.round(0.8 * floor * shape.def),
     spd: Math.round(90 * shape.spd),
     gauge: 0,
+    // A lord can do either. A mimic bites.
+    tells: kind === 'boss' ? ['heavy', 'spell'] : override ? ['heavy'] : [...base.tells],
+    acted: 0,
   };
 }
 
 function startCombat(d: GameState, enemy: Enemy, room: RoomKind): void {
   if (enemy.kind === 'boss') say(d, `${enemy.name} has been waiting for you.`, 'bad', 'door');
   else say(d, `${article(enemy)} ${enemy.name} turns to face you.`, enemy.kind === 'normal' ? 'info' : 'bad', 'door');
-  d.phase = { type: 'combat', enemy, room, gauge: 0 };
+  d.phase = { type: 'combat', enemy, room, gauge: 0, guard: false, cd: { guard: 0, bash: 0 } };
 }
 
 function article(enemy: Enemy): string {
@@ -583,6 +775,9 @@ function combatStep(d: GameState, phase: CombatPhase, rng: Rng): void {
   if (playerWait <= enemyWait) {
     enemy.gauge += playerWait * enemy.spd;
     phase.gauge = 0;
+    // Every blow landed brings Guard and Bash closer to ready.
+    phase.cd.guard = Math.max(0, phase.cd.guard - 1);
+    phase.cd.bash = Math.max(0, phase.cd.bash - 1);
     const { damage, isCrit } = strike(rng, stats.atk, stats.crit, stats.critDmg, enemy.def);
     enemy.hp = Math.max(0, enemy.hp - damage);
     d.tally.damage += damage;
@@ -598,17 +793,69 @@ function combatStep(d: GameState, phase: CombatPhase, rng: Rng): void {
   } else {
     phase.gauge += enemyWait * stats.spd;
     enemy.gauge = 0;
-    enemyAttack(d, phase, rng);
+    enemyTurn(d, phase, rng);
   }
 }
 
+/** The enemy's action: release what it was winding up, start winding up, or simply strike. */
+function enemyTurn(d: GameState, phase: CombatPhase, rng: Rng): void {
+  const enemy = phase.enemy;
+  const first = enemy.acted === 0;
+  enemy.acted++;
+  if (enemy.tell) {
+    enemyAttack(d, phase, rng);
+    return;
+  }
+  if (!first && enemy.tells.length > 0 && rng.chance(TELLS.chance[enemy.kind])) {
+    const tell = rng.pick(enemy.tells);
+    enemy.tell = tell;
+    enemy.gauge = TELLS.windup;
+    const lines = TELL_LINES[tell];
+    say(d, (lines[enemy.icon] ?? lines.default).replace('{name}', bare(enemy)), 'bad', 'tell');
+    return;
+  }
+  enemyAttack(d, phase, rng);
+}
+
+/** One blow from the enemy: plain, or whatever it was winding up. A raised guard is spent on it. */
 function enemyAttack(d: GameState, phase: CombatPhase, rng: Rng): void {
   const enemy = phase.enemy;
-  const { damage, isCrit } = strike(rng, enemy.atk, 5, 150, playerStats(d.player).def);
-  d.player.hp = Math.max(0, d.player.hp - damage);
-  d.player.wrath = Math.min(WRATH.max, d.player.wrath + WRATH.perWound);
-  say(d, `The ${bare(enemy)} ${isCrit ? 'lands a brutal blow' : 'hits you'} for ${damage}.`, 'hurt');
-  if (d.player.hp === 0) {
+  const player = d.player;
+  const tell = enemy.tell;
+  delete enemy.tell;
+  const guarded = phase.guard;
+  phase.guard = false;
+  const name = bare(enemy);
+  const def = playerStats(player).def;
+
+  let damage: number;
+  let line: string;
+  if (tell === 'heavy') {
+    damage = strike(rng, enemy.atk * TELLS.heavy, 0, 100, def).damage;
+    if (guarded) {
+      damage = Math.max(1, Math.round(damage * ABILITIES.guard.heavy));
+      enemy.gauge = ABILITIES.guard.stagger;
+      player.wrath = Math.min(WRATH.max, player.wrath + ABILITIES.guard.wrath);
+      line = `You turn the blow on your guard. ${damage} damage. The ${name} staggers.`;
+    } else line = `The ${name} brings it down on you for ${damage}.`;
+  } else if (tell === 'spell') {
+    damage = strike(rng, enemy.atk * TELLS.spell, 0, 100, 0).damage;
+    if (guarded) damage = Math.max(1, Math.round(damage * ABILITIES.guard.plain));
+    const healed = Math.min(enemy.maxHp - enemy.hp, damage);
+    enemy.hp += healed;
+    line = `The ${name} finishes the word. ${damage} damage${guarded ? ', through your guard' : ''}${healed > 0 ? `, and it is stronger for it` : ''}.`;
+  } else {
+    const blow = strike(rng, enemy.atk, 5, 150, def);
+    damage = guarded ? Math.max(1, Math.round(blow.damage * ABILITIES.guard.plain)) : blow.damage;
+    line = guarded
+      ? `Your guard takes half of it. The ${name} hits you for ${damage}.`
+      : `The ${name} ${blow.isCrit ? 'lands a brutal blow' : 'hits you'} for ${damage}.`;
+  }
+
+  player.hp = Math.max(0, player.hp - damage);
+  player.wrath = Math.min(WRATH.max, player.wrath + WRATH.perWound);
+  say(d, line, guarded && tell === 'heavy' ? 'good' : 'hurt', guarded ? 'block' : undefined);
+  if (player.hp === 0) {
     say(d, `You fall on depth ${d.floor}. Your torch burns a while longer. Then it does not.`, 'bad', 'death');
     d.phase = { type: 'dead', killedBy: enemy.name };
   }

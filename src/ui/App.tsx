@@ -4,8 +4,6 @@ import {
   FIRST_RUN_SEED,
   LOW_HP,
   ROOMS_PER_FLOOR,
-  SHARDS_BY_RARITY,
-  SLOTS,
   WRATH,
   isBossFloor,
   itemScore,
@@ -19,18 +17,27 @@ import {
   type LogEntry,
 } from '../engine';
 import { sound, type Effect } from './audio';
-import { Icon, ItemCard, Meter, Orb, Sheet, SLOT_LABEL, Sprite, useDelta } from './parts';
+import { newCrawl, type CrawlState } from '../crawl/sim';
+import { Crawl } from './Crawl';
+import { Icon, Meter, Orb, Sheet, Sprite, useDelta } from './parts';
 import { buzz, useInstall } from './pwa';
+import { PackSheet } from './PackSheet';
 import { Scene } from './Scene';
 import { Stage } from './Stage';
+import { ARRIVALS, PROLOGUE, Story } from './Story';
 import {
   dailySeed,
+  loadArrival,
+  loadCrawl,
   loadGame,
   loadRecords,
   loadSound,
   loadSpeed,
   loadTips,
   randomSeed,
+  saveArrival,
+  saveClassic,
+  saveCrawl,
   saveGame,
   saveRecords,
   saveSound,
@@ -38,9 +45,11 @@ import {
   saveTips,
   type Records,
 } from './storage';
-import { TIPS, tipFor, type TipId } from './tips';
+import { TIPS, tipFor, type Tip, type TipId } from './tips';
 
 const STEP_MS = { 1: 520, 2: 190 } as const;
+/** While an enemy winds up the fight slows, so there is time to answer it. */
+const HOLD_MS = { 1: 1500, 2: 950 } as const;
 const LOG_LINES = 4;
 
 function effectFor(entry: LogEntry): Effect | null {
@@ -57,29 +66,69 @@ function runSignature(game: GameState): string {
 }
 
 export function App() {
+  /** The walking game. The run is changed in place by the Crawl screen; `run` counts runs so each gets a fresh screen. */
+  const [crawl, setCrawl] = useState<CrawlState | null>(loadCrawl);
+  const [run, setRun] = useState(0);
+  /** The older game, one door at a time. Still here for anyone who wants it. */
   const [game, setGame] = useState<GameState | null>(loadGame);
   const [records, setRecords] = useState<Records>(loadRecords);
   const [speed, setSpeed] = useState<1 | 2>(loadSpeed);
   const [seenTips, setSeenTips] = useState<string[]>(loadTips);
   const [sheet, setSheet] = useState<'pack' | 'menu' | null>(null);
   const [soundOn, setSoundOn] = useState(loadSound);
+  /** The seed a new player is about to enter, while the prologue is on screen. */
+  const [prologue, setPrologue] = useState<string | null>(null);
+  /** The last region arrival this player was shown, as "seed|region", so a reload does not repeat it. */
+  const [arrived, setArrived] = useState(loadArrival);
 
   const dispatch = useCallback((action: Action) => {
     setGame((current) => (current ? reduce(current, action) : current));
   }, []);
 
-  const start = useCallback(
+  const start = useCallback((seed: string) => {
+    const fresh = newCrawl(seed.trim() || randomSeed());
+    saveClassic(false);
+    saveCrawl(fresh);
+    setGame(null);
+    setCrawl(fresh);
+    setRun((n) => n + 1);
+    sound.start();
+  }, []);
+
+  const startClassic = useCallback(() => {
+    const chosen = randomSeed();
+    setSheet(null);
+    saveCrawl(null);
+    saveClassic(true);
+    setCrawl(null);
+    // Coming back to a dungeon you died in gets a different welcome.
+    setGame(newGame(chosen, records.lastRun.startsWith(`${chosen}:`)));
+    sound.start();
+  }, [records.lastRun]);
+
+  // The story is told once, before the first run begun after it was written. That includes players
+  // who were here before it existed: they have not heard it either, and the hints changed with it,
+  // so theirs start again too.
+  const begin = useCallback(
     (seed: string) => {
-      const chosen = seed.trim() || randomSeed();
-      setSheet(null);
-      // Coming back to a dungeon you died in gets a different welcome.
-      setGame(newGame(chosen, records.lastRun.startsWith(`${chosen}:`)));
-      sound.start();
+      if (!seenTips.includes('intro')) setPrologue(seed);
+      else start(seed);
     },
-    [records.lastRun],
+    [seenTips, start],
   );
+  const endPrologue = () => {
+    const seed = prologue ?? FIRST_RUN_SEED;
+    setPrologue(null);
+    setSeenTips(['intro']);
+    start(seed);
+  };
+  const replayIntro = () => {
+    setSeenTips([]);
+    setPrologue(randomSeed());
+  };
 
   useEffect(() => saveGame(game), [game]);
+  useEffect(() => saveArrival(arrived), [arrived]);
   useEffect(() => saveRecords(records), [records]);
   useEffect(() => saveSpeed(speed), [speed]);
   useEffect(() => saveTips(seenTips), [seenTips]);
@@ -109,14 +158,7 @@ export function App() {
     }
   }, [game]);
 
-  // Combat plays itself one blow at a time; the player steps in with a potion, a smite, or their heels.
   const phaseType = game?.phase.type;
-  useEffect(() => {
-    if (phaseType !== 'combat') return;
-    const timer = window.setInterval(() => dispatch({ type: 'advance' }), STEP_MS[speed]);
-    return () => window.clearInterval(timer);
-  }, [phaseType, speed, dispatch]);
-
   useEffect(() => {
     if (!game || game.phase.type !== 'dead') return;
     const signature = runSignature(game);
@@ -142,6 +184,36 @@ export function App() {
     if (previous && previous !== tip) markSeen(previous);
   }, [tip, markSeen]);
 
+  // Reaching a new region stops the game for a page: its name, over an engraving.
+  const arrivalRegion = game ? regionOf(game.floor) : null;
+  const arrivalKey = game && arrivalRegion ? `${game.seed}|${arrivalRegion.id}` : '';
+  const arrival =
+    game && arrivalRegion && game.phase.type === 'doors' && game.floor === arrivalRegion.from && game.room === 0 && arrived !== arrivalKey
+      ? ARRIVALS[arrivalRegion.id]
+      : undefined;
+  const reading = useRef(false);
+  reading.current = arrival !== undefined;
+
+  // Combat plays itself one blow at a time. It slows while the enemy winds up, and the first time
+  // a player meets each kind of wind-up it stops altogether until they answer or wave the tip away.
+  const tell = game?.phase.type === 'combat' ? game.phase.enemy.tell : undefined;
+  const waiting = tip === 'windup' || tip === 'spell';
+  useEffect(() => {
+    if (phaseType !== 'combat' || waiting) return;
+    const timer = window.setInterval(() => dispatch({ type: 'advance' }), (tell ? HOLD_MS : STEP_MS)[speed]);
+    return () => window.clearInterval(timer);
+  }, [phaseType, speed, tell, waiting, dispatch]);
+
+  /** What the player does. Answering a wind-up is the lesson its tip was teaching. */
+  const act = useCallback(
+    (action: Action) => {
+      if (action.type === 'guard' && shownTip.current === 'windup') markSeen('windup');
+      if (action.type === 'bash' && shownTip.current === 'spell') markSeen('spell');
+      dispatch(action);
+    },
+    [dispatch, markSeen],
+  );
+
   // Feel a blow, and feel the last one more.
   const hp = game?.player.hp ?? 0;
   const hpDelta = useDelta(hp);
@@ -149,25 +221,29 @@ export function App() {
     if (hpDelta < 0) buzz(hp === 0 ? [40, 60, 120] : 12);
   }, [hp, hpDelta]);
 
-  // Keyboard: 1 to 3 pick a choice, Q drinks a potion, W smites.
+  // Keyboard: 1 to 4 pick a choice, Q drinks a potion, W smites, E guards, R bashes.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.target instanceof HTMLInputElement || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (reading.current) return; // a story page is up; its own button takes the keys
       const key = event.key.toLowerCase();
       if (key === 'q') return dispatch({ type: 'drinkPotion' });
       if (key === 'w') return dispatch({ type: 'smite' });
+      if (key === 'e') return act({ type: 'guard' });
+      if (key === 'r') return act({ type: 'bash' });
       const index = Number(event.key) - 1;
-      if (!Number.isInteger(index) || index < 0 || index > 2) return;
+      if (!Number.isInteger(index) || index < 0 || index > 3) return;
       setGame((current) => {
         if (!current) return current;
         if (current.phase.type === 'doors') return reduce(current, { type: 'chooseDoor', index });
         if (current.phase.type === 'boon') return reduce(current, { type: 'chooseBoon', index });
+        if (current.phase.type === 'event') return reduce(current, { type: 'eventChoice', index });
         return current;
       });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dispatch]);
+  }, [dispatch, act]);
 
   const resolveFight = useCallback(() => {
     setGame((current) => {
@@ -191,7 +267,41 @@ export function App() {
     setSoundOn(!soundOn);
   };
 
-  if (!game) return <Title records={records} soundOn={soundOn} onToggleSound={toggleSound} onStart={start} />;
+  if (!game && prologue !== null) {
+    return <Story cards={PROLOGUE} doneLabel="Enter the cathedral" onDone={endPrologue} skippable />;
+  }
+  if (crawl) {
+    return (
+      <Crawl
+        key={run}
+        state={crawl}
+        records={records}
+        onRecords={setRecords}
+        seenTips={seenTips}
+        onSeenTip={(id) => setSeenTips((seen) => (seen.includes(id) ? seen : [...seen, id]))}
+        onResetTips={() => setSeenTips((seen) => seen.filter((id) => id === 'intro'))}
+        soundOn={soundOn}
+        onToggleSound={toggleSound}
+        onNewRun={(seed) => start(seed ?? randomSeed())}
+        onQuit={() => {
+          saveCrawl(null);
+          setCrawl(null);
+        }}
+      />
+    );
+  }
+  if (!game) {
+    return (
+      <Title
+        records={records}
+        soundOn={soundOn}
+        onToggleSound={toggleSound}
+        onStart={begin}
+        onReplayIntro={replayIntro}
+        onClassic={startClassic}
+      />
+    );
+  }
 
   const { player, phase } = game;
   const stats = playerStats(player);
@@ -208,8 +318,23 @@ export function App() {
   const endLabel = boss ? 'The lord of this depth' : 'Stairs reached';
   const progressLabel = atEnd ? endLabel : `Room ${position + 1} of ${ROOMS_PER_FLOOR}`;
 
+  // A new player is shown the controls as they become useful, not all at once.
+  const firstRun = records.runs === 0;
+  const learned = {
+    abilities: !firstRun || seenTips.includes('windup') || seenTips.includes('spell'),
+    pace: !firstRun || game.tally.kills > 0,
+  };
+  const coach = tip ? (TIPS[tip] as Tip).target : undefined;
+
   return (
-    <div className={`app play ${hurtBadly ? 'is-low' : ''} ${hpDelta < 0 ? 'is-struck' : ''}`}>
+    <div className={`app play ${hurtBadly ? 'is-low' : ''} ${hpDelta < 0 ? 'is-struck' : ''}`} data-coach={coach}>
+      {arrival && (
+        <Story
+          cards={[{ ...arrival, kicker: `Depth ${game.floor}` }]}
+          doneLabel="Go on"
+          onDone={() => setArrived(arrivalKey)}
+        />
+      )}
       <header className="bar">
         <div className="where">
           <span className="where-name">{region.name}</span>
@@ -220,6 +345,7 @@ export function App() {
             ))}
             <i className={`pip pip-end ${boss ? 'pip-boss' : ''} ${atEnd ? 'pip-now' : ''}`} />
           </span>
+          {firstRun && game.floor === 1 && <span className="where-room">{atEnd ? 'Stairs' : progressLabel}</span>}
         </div>
         <span className="purse num">
           <span className="shards">{player.shards} shards</span>
@@ -243,7 +369,7 @@ export function App() {
         {tip && (
           <aside className="tip">
             <p>
-              <strong>Tip</strong> {TIPS[tip]}
+              <strong>{TIPS[tip].title}</strong> {TIPS[tip].text}
             </p>
             <button className="btn btn-small" onClick={() => markSeen(tip)}>
               Got it
@@ -252,19 +378,22 @@ export function App() {
         )}
         <Stage
           game={game}
-          dispatch={dispatch}
+          dispatch={act}
           speed={speed}
+          learned={learned}
           newBest={records.lastRun === runSignature(game) && records.lastWasBest === true}
           onToggleSpeed={() => setSpeed((s) => (s === 1 ? 2 : 1))}
           onResolve={resolveFight}
-          onNewRun={() => start(randomSeed())}
-          onRetry={() => start(game.seed)}
+          onNewRun={startClassic}
+          onRetry={() => setGame(newGame(game.seed, true))}
         />
       </section>
 
       {/* The belt: life on the left, wrath on the right, everything you can do in between. */}
       <footer className="belt">
-        <Orb kind="life" label="Life" value={player.hp} max={stats.maxHp} urgent={hurtBadly} />
+        <span className="coach-spot" data-coach-id="life">
+          <Orb kind="life" label="Life" value={player.hp} max={stats.maxHp} urgent={hurtBadly} />
+        </span>
         <div className="belt-mid">
           <div className="belt-xp">
             <span className="num">Level {player.level}</span>
@@ -273,6 +402,7 @@ export function App() {
           <nav className="belt-slots" aria-label="Potion, smite, pack and menu">
             <button
               className={`slot-btn ${hurtBadly && canDrink ? 'slot-urgent' : ''}`}
+              data-coach-id="potion"
               disabled={!canDrink}
               onClick={() => dispatch({ type: 'drinkPotion' })}
               aria-label={`Drink a potion. ${player.potions} left.`}
@@ -282,6 +412,7 @@ export function App() {
             </button>
             <button
               className={`slot-btn ${canSmite ? 'slot-ready' : ''}`}
+              data-coach-id="smite"
               disabled={!canSmite}
               onClick={() => dispatch({ type: 'smite' })}
               aria-label={canSmite ? 'Smite: spend all your wrath on one great blow' : 'Smite. Not ready.'}
@@ -289,7 +420,7 @@ export function App() {
               <Icon name="sword-clash" size="lg" />
               <span className="slot-label">Smite</span>
             </button>
-            <button className="slot-btn" onClick={() => setSheet('pack')} aria-label={`Pack. ${player.bag.length} of ${BAG_SIZE}.`}>
+            <button className="slot-btn" data-coach-id="pack" onClick={() => setSheet('pack')} aria-label={`Pack. ${player.bag.length} of ${BAG_SIZE}.`}>
               <Icon name="knapsack" size="lg" />
               <span className="slot-count num">{player.bag.length}</span>
               {upgrades > 0 && <span className="badge">{upgrades}</span>}
@@ -302,75 +433,15 @@ export function App() {
         <Orb kind="wrath" label="Wrath" value={player.wrath} max={WRATH.max} urgent={canSmite} />
       </footer>
 
-      <Sheet open={sheet === 'pack'} title="Character and pack" onClose={() => setSheet(null)}>
-        <ul className="sheet-stats">
-          <li>
-            <span>Attack</span> <b>{stats.atk}</b>
-          </li>
-          <li>
-            <span>Defence</span> <b>{stats.def}</b>
-          </li>
-          <li>
-            <span>Speed</span> <b>{stats.spd}</b>
-          </li>
-          <li>
-            <span>Critical</span> <b>{stats.crit}%</b>
-          </li>
-          <li>
-            <span>Crit damage</span> <b>{stats.critDmg}%</b>
-          </li>
-          <li>
-            <span>Life steal</span> <b>{stats.leech}%</b>
-          </li>
-        </ul>
-        <h3>Worn</h3>
-        <div className="stack">
-          {SLOTS.map((slot) => {
-            const item = player.equipment[slot];
-            return item ? (
-              <ItemCard key={slot} item={item} />
-            ) : (
-              <div key={slot} className="item item-empty">
-                {SLOT_LABEL[slot]}: empty
-              </div>
-            );
-          })}
-        </div>
-        <h3>
-          Pack ({player.bag.length}/{BAG_SIZE})
-        </h3>
-        {player.bag.length === 0 && <p className="note">Empty. Loot you take goes here until you equip or salvage it.</p>}
-        {inFight && player.bag.length > 0 && <p className="note warn">You cannot change gear mid-fight.</p>}
-        <div className="stack">
-          {player.bag.map((item) => {
-            const better = itemScore(item) > itemScore(player.equipment[item.slot]);
-            return (
-              <ItemCard key={item.id} item={item} worn={player.equipment[item.slot]}>
-                <button
-                  className={`btn ${better ? 'btn-primary' : ''}`}
-                  disabled={inFight || dead}
-                  onClick={() => dispatch({ type: 'equip', itemId: item.id })}
-                >
-                  Equip
-                </button>
-                <button
-                  className="btn btn-quiet"
-                  disabled={inFight || dead}
-                  onClick={() => dispatch({ type: 'sell', itemId: item.id })}
-                >
-                  Salvage · {item.value}g + {SHARDS_BY_RARITY[item.rarity]}
-                </button>
-              </ItemCard>
-            );
-          })}
-        </div>
-      </Sheet>
+      <PackSheet open={sheet === 'pack'} onClose={() => setSheet(null)} player={player} inFight={inFight} dead={dead} dispatch={dispatch} />
 
       <Sheet open={sheet === 'menu'} title="How to play" onClose={() => setSheet(null)}>
         <ol className="howto">
           <li>Pick a door. Its hint tells you what is behind it.</li>
-          <li>Fights run on their own. Drink a potion when the red orb runs low, or flee.</li>
+          <li>Fights run on their own until the enemy winds up. Drink a potion when the red orb runs low, or flee.</li>
+          <li>A heavy blow is coming: Guard. It is casting: Bash. Each comes back after four blows of your own.</li>
           <li>When the blue orb is full, Smite: one great blow.</li>
+          <li>A carved door is a choice, not a fight. Checks roll a d20 and add Might, Grit or Guile.</li>
           <li>Equip better loot and salvage the rest for gold and shards.</li>
           <li>Each level you gain teaches you a talent that lasts the whole run.</li>
           <li>The stair passes a sanctum before every new depth: rest, and work at the anvil.</li>
@@ -393,11 +464,24 @@ export function App() {
             onClick={() => {
               if (dead || window.confirm('Abandon this run? Your progress on it will be lost.')) {
                 setSheet(null);
+                saveClassic(false);
                 setGame(null);
               }
             }}
           >
             {dead ? 'Back to title' : 'Abandon run'}
+          </button>
+        </div>
+        <div className="actions">
+          <button
+            className="btn btn-quiet"
+            disabled={seenTips.every((id) => id === 'intro')}
+            onClick={() => {
+              setSeenTips((seen) => seen.filter((id) => id === 'intro'));
+              setSheet(null);
+            }}
+          >
+            Show the hints again
           </button>
         </div>
       </Sheet>
@@ -410,9 +494,11 @@ interface TitleProps {
   soundOn: boolean;
   onToggleSound: () => void;
   onStart: (seed: string) => void;
+  onReplayIntro: () => void;
+  onClassic: () => void;
 }
 
-function Title({ records, soundOn, onToggleSound, onStart }: TitleProps) {
+function Title({ records, soundOn, onToggleSound, onStart, onReplayIntro, onClassic }: TitleProps) {
   const [seed, setSeed] = useState('');
   const { mode, install } = useInstall();
   const firstTime = records.runs === 0;
@@ -422,19 +508,11 @@ function Title({ records, soundOn, onToggleSound, onStart }: TitleProps) {
   };
   return (
     <div className="app title">
-      {/* The cathedral door, drawn from the same tiles as the dungeon below it. */}
-      <div className="title-art region-cathedral" aria-hidden="true">
-        <div className="scene-floor px" style={{ backgroundImage: 'url("./sprites/floor_cathedral.png")' }} />
-        <div className="scene-wall px" style={{ backgroundImage: 'url("./sprites/wall_cathedral.png")' }} />
-        <div className="scene-doors">
-          <Sprite name="statue_angel" />
-          <Sprite name="gate" />
-          <Sprite name="statue_evil" />
-        </div>
-        <div className="actor hero">
-          <Sprite name="hero" />
-        </div>
-        <div className="scene-dark" />
+      {/* The nave, from an old engraving, with the hero and their torch at the foot of it. */}
+      <div className="title-art" aria-hidden="true">
+        <div className="title-engraving" style={{ backgroundImage: 'url("./art/cathedral.jpg")' }} />
+        <div className="title-torch" />
+        <Sprite name="hero" className="title-hero" />
       </div>
 
       <header className="hero-text">
@@ -463,7 +541,7 @@ function Title({ records, soundOn, onToggleSound, onStart }: TitleProps) {
       </button>
 
       <p className="note centre">
-        A run fits in a coffee break. It saves every step, so you can close it mid-fight and pick it up later.
+        A run fits in a coffee break. It saves as you go, so you can close it mid-fight and pick it up later.
       </p>
 
       {!firstTime && (
@@ -506,8 +584,18 @@ function Title({ records, soundOn, onToggleSound, onStart }: TitleProps) {
         </details>
       )}
 
+      {!firstTime && (
+        <button className="btn btn-quiet" onClick={onReplayIntro}>
+          Replay the introduction
+        </button>
+      )}
+      <button className="btn btn-quiet" onClick={onClassic}>
+        The older game: one door at a time
+      </button>
+
       <p className="credit">
-        Free software under GPL-3.0. Pixel art from Dungeon Crawl Stone Soup (CC0). Inspired by Dungeon Crawler on
+        Free software under GPL-3.0. Pixel art from Dungeon Crawl Stone Soup (CC0). Engravings by Prout, Piranesi
+        and Doré (public domain). Inspired by Dungeon Crawler on
         Demand by Red Pangilinan. Full <a href="./CREDITS.md">credits</a>.
       </p>
     </div>

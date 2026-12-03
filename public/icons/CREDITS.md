@@ -6,8 +6,12 @@ Each was modified by removing its background square.
 
 ## Lorc
 
-anvil, bloody-sword, claw-slashes, crowned-skull, crystalize, dread-skull, fountain, heart-drop, holy-symbol, knapsack, layered-armor, locked-chest, muscle-up, silence, sprint, static-waves, sword-clash, targeting
+anvil, bloody-sword, claw-slashes, crowned-skull, crystalize, dread-skull, fountain, hazard-sign, heart-drop, holy-symbol, knapsack, layered-armor, locked-chest, magic-swirl, muscle-up, silence, sprint, static-waves, sword-clash, targeting, wooden-door
 
 ## Delapouite
 
-heart-beats, secret-door, stairs, two-coins
+dice-twenty-faces-twenty, heart-beats, secret-door, shield-bash, stairs, two-coins
+
+## Sbed
+
+shield

@@ -25,6 +25,10 @@ const ICONS = [
   // Actions and screens
   'lorc/sword-clash', 'lorc/knapsack', 'lorc/anvil', 'lorc/crystalize', 'lorc/fountain',
   'lorc/static-waves', 'lorc/silence',
+  // Fights: Guard, Bash, and the two warnings
+  'sbed/shield', 'delapouite/shield-bash', 'lorc/hazard-sign', 'lorc/magic-swirl',
+  // Encounters
+  'lorc/wooden-door', 'delapouite/dice-twenty-faces-twenty',
 ];
 
 const source = process.argv[2];

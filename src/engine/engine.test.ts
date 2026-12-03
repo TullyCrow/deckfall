@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { botAction, playOut } from './bot';
-import { BAG_SIZE, CRAFT, FIRST_RUN_SEED, RARITIES } from './data';
-import { newGame, playerStats, reduce } from './engine';
+import { ABILITIES, BAG_SIZE, CRAFT, EVENTS, FIRST_RUN_SEED, RARITIES } from './data';
+import { attributes, checkDc, eventGold, makeEnemy, newGame, playerStats, reduce } from './engine';
 import { makeItem } from './items';
 import { createRng, hashSeed } from './rng';
-import type { GameState } from './types';
+import type { Enemy, GameState, Tell } from './types';
 
 function playSteps(state: GameState, steps: number): GameState {
   for (let i = 0; i < steps && state.phase.type !== 'dead'; i++) state = reduce(state, botAction(state));
@@ -266,6 +266,9 @@ describe('first run', () => {
     if (state.phase.type !== 'doors') throw new Error('expected doors');
     expect(state.phase.doors[0]).toEqual({ kind: 'fight', hidden: false });
     state = reduce(state, { type: 'chooseDoor', index: 0 });
+    // Nothing to learn in the first fight but the fight itself.
+    if (state.phase.type !== 'combat') throw new Error('expected a fight');
+    expect(state.phase.enemy.tells).toEqual([]);
     while (state.phase.type === 'combat') state = reduce(state, { type: 'advance' });
     if (state.phase.type !== 'loot') throw new Error('expected salvage after the first fight');
     expect(state.phase.items[0]?.slot).toBe('weapon');
@@ -312,5 +315,156 @@ describe('wrath', () => {
     expect(state.player.wrath).toBe(0);
     // Base attack is 8, so a plain blow is under 10; a smite must clear that comfortably.
     expect(before - after).toBeGreaterThan(14);
+  });
+});
+
+/** A fight against a plain skeleton that is already winding up for `tell`. */
+function fightWith(tell: Tell | undefined, change: Partial<Enemy> = {}): GameState {
+  const state = newGame('tells');
+  const enemy: Enemy = { ...makeEnemy(createRng(1), 3, 'normal'), tells: ['heavy', 'spell'], acted: 1, gauge: 99, ...change };
+  if (tell) enemy.tell = tell;
+  return { ...state, phase: { type: 'combat', enemy, room: 'fight', gauge: 0, guard: false, cd: { guard: 0, bash: 0 } } };
+}
+
+describe('tells', () => {
+  it('are never the first thing an enemy does, and vermin have none', () => {
+    for (let i = 0; i < 40; i++) {
+      let state = newGame(`tell-${i}`);
+      let seenFirst = false;
+      for (let step = 0; step < 60 && state.phase.type !== 'dead'; step++) {
+        const before = state;
+        state = reduce(state, state.phase.type === 'combat' ? { type: 'advance' } : botAction(state));
+        if (state.phase.type !== 'combat') continue;
+        const enemy = state.phase.enemy;
+        if (enemy.tell) {
+          expect(enemy.tells).toContain(enemy.tell);
+          expect(enemy.acted).toBeGreaterThan(1);
+          seenFirst = true;
+        }
+        if (before.phase.type === 'combat' && enemy.tells.length === 0) expect(enemy.tell).toBeUndefined();
+      }
+      void seenFirst;
+    }
+  });
+
+  it('make a heavy blow land far harder than a plain one', () => {
+    const plain = reduce(fightWith(undefined, { tells: [] }), { type: 'advance' });
+    const heavy = reduce(fightWith('heavy'), { type: 'advance' });
+    expect(60 - heavy.player.hp).toBeGreaterThan((60 - plain.player.hp) * 1.5);
+    if (heavy.phase.type !== 'combat') throw new Error('expected the fight to go on');
+    expect(heavy.phase.enemy.tell).toBeUndefined();
+  });
+
+  it('are answered by Guard: most of a heavy blow is turned, and the enemy staggers', () => {
+    const open = reduce(fightWith('heavy'), { type: 'advance' });
+    let state = reduce(fightWith('heavy'), { type: 'guard' });
+    if (state.phase.type !== 'combat') throw new Error('expected a fight');
+    expect(state.phase.guard).toBe(true);
+    expect(reduce(state, { type: 'guard' })).toBe(state); // already raised
+    state = reduce(state, { type: 'advance' });
+    if (state.phase.type !== 'combat') throw new Error('expected a fight');
+    expect(60 - state.player.hp).toBeLessThan((60 - open.player.hp) / 3);
+    expect(state.phase.guard).toBe(false);
+    expect(state.phase.enemy.gauge).toBeLessThan(0);
+    expect(state.player.wrath).toBeGreaterThanOrEqual(ABILITIES.guard.wrath);
+    expect(reduce(state, { type: 'guard' })).toBe(state); // on cooldown
+  });
+
+  it('are answered by Bash: a spell is broken and never lands', () => {
+    let state = reduce(fightWith('spell'), { type: 'bash' });
+    if (state.phase.type !== 'combat') throw new Error('expected a fight');
+    expect(state.phase.enemy.tell).toBeUndefined();
+    expect(state.phase.enemy.gauge).toBe(0);
+    expect(state.phase.enemy.hp).toBeLessThan(state.phase.enemy.maxHp);
+    expect(state.player.hp).toBe(60);
+    expect(reduce(state, { type: 'bash' })).toBe(state); // on cooldown
+    // A heavy blow cannot be bashed away.
+    state = reduce(fightWith('heavy'), { type: 'bash' });
+    if (state.phase.type !== 'combat') throw new Error('expected a fight');
+    expect(state.phase.enemy.tell).toBe('heavy');
+  });
+
+  it('give Guard and Bash back after enough blows landed', () => {
+    let state = reduce(reduce(fightWith(undefined, { hp: 9999, maxHp: 9999, atk: 1, tells: [], gauge: 0 }), { type: 'guard' }), { type: 'bash' });
+    for (let i = 0; i < 40 && state.phase.type === 'combat' && state.phase.cd.bash > 0; i++) state = reduce(state, { type: 'advance' });
+    if (state.phase.type !== 'combat') throw new Error('expected a fight');
+    expect(state.phase.cd).toEqual({ guard: 0, bash: 0 });
+    expect(reduce(state, { type: 'bash' })).not.toBe(state);
+  });
+});
+
+describe('encounters', () => {
+  const at = (id: string, change: Partial<GameState['player']> = {}): GameState => {
+    const state = newGame('encounter');
+    return { ...state, player: { ...state.player, ...change }, phase: { type: 'event', id } };
+  };
+
+  it('are written so every one can be walked away from, and every check can fail', () => {
+    for (const event of EVENTS) {
+      const last = event.options.at(-1)!;
+      expect(last.check ?? last.needs).toBeUndefined();
+      for (const option of event.options) if (option.check) expect(option.fail).toBeDefined();
+    }
+  });
+
+  it('roll a d20 plus an attribute against the depth, and show the roll', () => {
+    let wins = 0;
+    for (let i = 0; i < 200; i++) {
+      const start = { ...at('reliquary'), rng: hashSeed(`roll-${i}`) };
+      const state = reduce(start, { type: 'eventChoice', index: 0 });
+      if (state.phase.type !== 'event' || !state.phase.outcome?.roll) throw new Error('expected a rolled outcome');
+      const { die, bonus, dc, success } = state.phase.outcome.roll;
+      expect(die).toBeGreaterThanOrEqual(1);
+      expect(die).toBeLessThanOrEqual(20);
+      expect(bonus).toBe(attributes(start.player).might);
+      expect(dc).toBe(checkDc(1));
+      expect(success).toBe(die === 20 || (die !== 1 && die + bonus >= dc));
+      expect(state.player.hp).toBeGreaterThanOrEqual(1);
+      if (success) {
+        wins++;
+        expect(state.phase.outcome.items?.length).toBe(1);
+        expect(reduce(state, { type: 'continue' }).phase.type).toBe('loot');
+      } else expect(state.player.hp).toBeLessThan(60);
+      expect(reduce(state, { type: 'eventChoice', index: 0 })).toBe(state); // one choice only
+    }
+    expect(wins).toBeGreaterThan(70);
+    expect(wins).toBeLessThan(150);
+  });
+
+  it('never kill, however little life is left', () => {
+    for (let i = 0; i < 60; i++) {
+      const state = reduce({ ...at('font', { hp: 1 }), rng: hashSeed(`low-${i}`) }, { type: 'eventChoice', index: 0 });
+      expect(state.phase.type).not.toBe('dead');
+      expect(state.player.hp).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it('refuse an offer the hero cannot pay for', () => {
+    const poor = at('idol');
+    expect(reduce(poor, { type: 'eventChoice', index: 2 })).toBe(poor);
+    const rich = at('idol', { gold: 100, hp: 20 });
+    const state = reduce(rich, { type: 'eventChoice', index: 2 });
+    expect(state.player.gold).toBe(100 - eventGold(1));
+    expect(state.player.wrath).toBe(100);
+    expect(state.player.hp).toBeGreaterThan(20);
+    const dry = at('knight', { potions: 0 });
+    expect(reduce(dry, { type: 'eventChoice', index: 0 })).toBe(dry);
+  });
+
+  it('let the hero walk away to the next doors', () => {
+    const state = reduce(at('angel'), { type: 'eventChoice', index: 3 });
+    expect(state.phase.type).toBe('doors');
+  });
+
+  it('do not repeat until every one has been met', () => {
+    let state = newGame('met');
+    const seen: string[] = [];
+    for (let i = 0; i < EVENTS.length; i++) {
+      state = { ...state, phase: { type: 'doors', doors: [{ kind: 'event', hidden: false }] } };
+      state = reduce(state, { type: 'chooseDoor', index: 0 });
+      if (state.phase.type !== 'event') throw new Error('expected an encounter');
+      seen.push(state.phase.id);
+    }
+    expect(new Set(seen).size).toBe(EVENTS.length);
   });
 });

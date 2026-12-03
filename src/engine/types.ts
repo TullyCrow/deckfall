@@ -24,6 +24,12 @@ export interface Item {
 
 export type EnemyKind = 'normal' | 'elite' | 'boss';
 
+/**
+ * What an enemy can wind up for instead of striking. Each gives the player a moment to answer:
+ * a `heavy` blow is met with Guard, a `spell` is broken with Bash.
+ */
+export type Tell = 'heavy' | 'spell';
+
 export interface Enemy {
   name: string;
   icon: string;
@@ -34,11 +40,17 @@ export interface Enemy {
   atk: number;
   def: number;
   spd: number;
-  /** Fills at `spd` per unit of time; the enemy acts at 100. */
+  /** Fills at `spd` per unit of time; the enemy acts at 100. Below zero while staggered. */
   gauge: number;
+  /** What this kind of enemy can wind up for. Empty for vermin. */
+  tells: Tell[];
+  /** Set while it is winding up; its next action releases it. */
+  tell?: Tell;
+  /** Actions taken this fight. Nothing winds up on its first. */
+  acted: number;
 }
 
-export type RoomKind = 'fight' | 'elite' | 'treasure' | 'shrine' | 'merchant' | 'boss' | 'stairs';
+export type RoomKind = 'fight' | 'elite' | 'treasure' | 'shrine' | 'merchant' | 'event' | 'boss' | 'stairs';
 
 export interface Door {
   kind: RoomKind;
@@ -59,9 +71,38 @@ export interface ShopEntry {
   price: number;
 }
 
+/** What a check in an encounter is rolled with. Each is derived from the hero's stats. */
+export const ATTRS = ['might', 'grit', 'guile'] as const;
+export type Attr = (typeof ATTRS)[number];
+
+/** One d20 check, kept so the interface can show the die. */
+export interface Roll {
+  attr: Attr;
+  die: number;
+  bonus: number;
+  dc: number;
+  success: boolean;
+}
+
+/** How an encounter turned out. Shown until the player moves on. */
+export interface EventOutcome {
+  text: string;
+  good: boolean;
+  roll?: Roll;
+  /** Things found, offered as loot when the player moves on. */
+  items?: Item[];
+}
+
+/** Blows the hero must land before each ability can be used again. */
+export interface Cooldowns {
+  guard: number;
+  bash: number;
+}
+
 export type Phase =
   | { type: 'doors'; doors: Door[] }
-  | { type: 'combat'; enemy: Enemy; room: RoomKind; gauge: number }
+  | { type: 'combat'; enemy: Enemy; room: RoomKind; gauge: number; guard: boolean; cd: Cooldowns }
+  | { type: 'event'; id: string; outcome?: EventOutcome }
   | { type: 'loot'; items: Item[] }
   | { type: 'boon'; choices: string[] }
   | { type: 'shrine' }
@@ -89,7 +130,7 @@ export interface Player {
 export type LogTone = 'info' | 'good' | 'bad' | 'loot' | 'hit' | 'hurt' | 'eerie';
 
 /** A hint to the interface about what a line should sound like, where its tone alone does not say. */
-export type Cue = 'door' | 'crit' | 'potion' | 'talent' | 'death' | 'craft' | 'smite' | 'drop';
+export type Cue = 'door' | 'crit' | 'potion' | 'talent' | 'death' | 'craft' | 'smite' | 'drop' | 'tell' | 'block' | 'dice';
 
 export interface LogEntry {
   id: number;
@@ -117,6 +158,8 @@ export interface GameState {
   room: number;
   /** Indexes into WHISPERS already used this run, so none repeats. */
   heard: number[];
+  /** Ids of encounters already met this run, so none repeats until all have been seen. */
+  met: string[];
   /** The hero has gone down a level and has not yet visited the sanctum on the way. */
   sanctumPending: boolean;
   /** Boon picks the player is still owed. */
@@ -135,6 +178,9 @@ export type Action =
   | { type: 'drinkPotion' }
   | { type: 'flee' }
   | { type: 'smite' }
+  | { type: 'guard' }
+  | { type: 'bash' }
+  | { type: 'eventChoice'; index: number }
   | { type: 'takeLoot'; index: number }
   | { type: 'equipLoot'; index: number }
   | { type: 'continue' }

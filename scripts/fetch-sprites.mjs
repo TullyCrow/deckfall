@@ -9,7 +9,7 @@ import { join } from 'node:path';
 
 const TILES = 'https://raw.githubusercontent.com/crawl/crawl/master/crawl-ref/source/rltiles';
 const UNCLEAR = 'https://raw.githubusercontent.com/crawl/tiles/master/TILES_UNDER_UNKNOWN_LICENSE.md';
-const headers = { 'user-agent': 'DeckfallBuild/0.1 (https://github.com/TullyCrow/deckfall)' };
+const headers = { 'user-agent': 'asset-fetch/1.0' };
 
 /** [path in the tile set, name used in the game]. The game refers to sprites only by the second. */
 const SPRITES = [
@@ -38,6 +38,16 @@ const SPRITES = [
   ['dngn/decor/sparkling_fountain', 'fountain'], ['dngn/shops/shop_general', 'shop'],
   ['dngn/statues/statue_angel', 'statue_angel'], ['dngn/statues/statue_ancient_evil', 'statue_evil'],
   ['misc/blood/blood_puddle_red', 'blood'], ['item/gold/05', 'gold'], ['item/potion/ruby', 'potion'],
+  // Furniture that stands at the back of a room, by region. Looked at, never used.
+  ['dngn/vaults/wall/wall_banner_tso_2', 'banner'], ['dngn/vaults/wall/wall_banner_dithmenos', 'banner_dark'],
+  ['dngn/vaults/wall/wall_yak_skull', 'wall_skull'], ['dngn/traps/cobweb_NE', 'cobweb'],
+  ['dngn/statues/crumbled_column_1', 'column'], ['dngn/statues/crumbled_column_3', 'column_broken'],
+  ['dngn/statues/statue_sword', 'grave_sword'], ['dngn/vaults/necropolis_gravestone_1', 'gravestone'],
+  ['dngn/vaults/skull_pike_1', 'skull_pike'], ['dngn/statues/statue_wraith', 'statue_wraith'],
+  ['dngn/trees/dead_tree_of_woe1', 'dead_tree'], ['dngn/statues/statue_demonic_bust', 'statue_bust'],
+  ['dngn/statues/statue_depths_zot_devil', 'statue_devil'],
+  // Broken open for what was buried with the dead
+  ['dngn/vaults/sarcophagus_sealed', 'sarcophagus'],
   // Weapons, weakest first
   ['item/weapon/dagger', 'dagger'], ['item/weapon/falchion1', 'falchion'], ['item/weapon/hand_axe1', 'hand_axe'],
   ['item/weapon/mace1', 'mace'], ['item/weapon/long_sword1', 'long_sword'], ['item/weapon/broad_axe1', 'broad_axe'],

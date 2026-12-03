@@ -42,7 +42,10 @@ export type Effect =
   | 'potion'
   | 'craft'
   | 'smite'
-  | 'drop';
+  | 'drop'
+  | 'tell'
+  | 'block'
+  | 'dice';
 
 export interface Mood {
   /** Current depth. Deeper is louder, lower and busier. */
@@ -166,6 +169,24 @@ class Sound {
         this.tone(t + 0.09, 1318.5, 1.6, 0.08);
         this.tone(t + 0.18, 1760, 2.0, 0.07);
         this.tone(t + 0.18, 2637, 1.4, 0.03);
+        break;
+      case 'tell':
+        // A warning: two low notes a tritone apart, rising. Something is about to happen.
+        this.tone(t, 146.83, 0.5, 0.1);
+        this.tone(t + 0.12, 207.65, 0.6, 0.1);
+        this.hiss(t, 0.5, 300, 1400, 0.12);
+        break;
+      case 'block':
+        // Steel on a shield: a flat clang, short in the tail.
+        this.thump(t, 140, 0.1, 0.35);
+        this.hiss(t, 0.08, 3600, 1800, 0.3);
+        this.tone(t + 0.01, 620, 0.35, 0.08);
+        this.tone(t + 0.01, 931, 0.25, 0.04);
+        break;
+      case 'dice':
+        // Bones in a cup, then on the table.
+        for (const at of [0, 0.07, 0.13, 0.22, 0.36]) this.hiss(t + at, 0.03, 2600, 1500, 0.22);
+        this.thump(t + 0.36, 180, 0.06, 0.2);
         break;
       case 'whisper':
         this.breath(t);

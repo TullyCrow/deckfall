@@ -1,11 +1,11 @@
-import { BAG_SIZE, BOONS, CRAFT, WRATH } from './data';
-import { temperCost, playerStats, reduce, sacrificeCost } from './engine';
+import { BAG_SIZE, BOONS, CRAFT, EVENTS, WRATH } from './data';
+import { canChoose, temperCost, playerStats, reduce, sacrificeCost } from './engine';
 import { itemScore } from './items';
 import type { Action, GameState, RoomKind } from './types';
 
 const BOON_PRIORITY = ['might', 'vitality', 'iron-skin', 'bloodthirst', 'haste', 'precision', 'savagery'];
-const HEALTHY_ORDER: RoomKind[] = ['treasure', 'fight', 'elite', 'merchant', 'shrine'];
-const HURT_ORDER: RoomKind[] = ['shrine', 'merchant', 'treasure', 'fight', 'elite'];
+const HEALTHY_ORDER: RoomKind[] = ['treasure', 'event', 'fight', 'elite', 'merchant', 'shrine'];
+const HURT_ORDER: RoomKind[] = ['shrine', 'merchant', 'treasure', 'event', 'fight', 'elite'];
 
 /**
  * A plain, sensible player. It exists so tests can play thousands of runs and
@@ -18,6 +18,9 @@ export function botAction(state: GameState): Action {
 
   if (phase.type === 'combat') {
     if (player.potions > 0 && player.hp < stats.maxHp * 0.35) return { type: 'drinkPotion' };
+    // Answer what the enemy is winding up for, when the answer is ready.
+    if (phase.enemy.tell === 'heavy' && !phase.guard && phase.cd.guard === 0) return { type: 'guard' };
+    if (phase.enemy.tell === 'spell' && phase.cd.bash === 0) return { type: 'bash' };
     if (player.wrath >= WRATH.max) return { type: 'smite' };
     return { type: 'advance' };
   }
@@ -43,6 +46,13 @@ export function botAction(state: GameState): Action {
         }
       });
       return { type: 'chooseDoor', index: best };
+    }
+    case 'event': {
+      if (phase.outcome) return { type: 'continue' };
+      // Take the first thing on offer that the hero can afford; otherwise walk away.
+      const options = EVENTS.find((event) => event.id === phase.id)?.options ?? [];
+      const index = options.findIndex((option) => canChoose(state, option));
+      return { type: 'eventChoice', index: Math.max(0, index) };
     }
     case 'loot':
       return player.bag.length < BAG_SIZE ? { type: 'takeLoot', index: 0 } : { type: 'continue' };
